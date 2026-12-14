@@ -5,150 +5,169 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sahakar Bodh | SSPL Assistant</title>
 <link rel="icon" href="/logo">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700&family=Noto+Sans:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Poppins:wght@500;600;700&display=swap">
+<script>
+  // The app serves the logo at /logo. If that fails (for example a file opened straight from the folder), try logo.png, then hide it.
+  const ALT_LOGO = "logo.png";
+  function lg(img) {
+    if (!img.dataset.alt) { img.dataset.alt = "1"; img.src = ALT_LOGO; }
+    else { img.style.visibility = "hidden"; }
+  }
+</script>
 <style>
+  /* Option C: Widget. A compact chat card beside a brand panel; on a phone the card fills the screen. */
   :root {
-    --orange: #e97c2a;        /* from the SSPL logo */
-    --orange-dark: #c9631a;
-    --orange-soft: #fdf0e4;
-    --green: #4b7f51;         /* from the SSPL logo */
-    --green-dark: #3a6540;
-    --green-soft: #eef5ef;
-    --ink: #1f2a24;
-    --muted: #6b766f;
-    --line: #ebe4da;
-    --paper: #fffdf9;
+    --o: #e97c2a; --od: #cf6418; --os: #fdeee0;
+    --g: #4b7f51; --gd: #355d3a; --gs: #f0f5f0;
+    --ink: #1f2420; --mut: #6b726d; --line: #e9e4dc;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; min-width: 0; }
   html, body { height: 100%; }
-  body {
-    margin: 0; color: var(--ink); display: flex; flex-direction: column;
-    font-family: "Noto Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-    background:
-      radial-gradient(circle at 0% 0%, rgba(233,124,42,.10), transparent 40%),
-      radial-gradient(circle at 100% 100%, rgba(75,127,81,.12), transparent 45%),
-      #faf6f0;
-  }
+  body { margin: 0; color: var(--ink); font: 15px/1.55 "Noto Sans", "Noto Sans Devanagari", system-ui, -apple-system, "Segoe UI", sans-serif;
+         background:
+           radial-gradient(ellipse at 0% 100%, rgba(75,127,81,.22), transparent 55%),
+           radial-gradient(ellipse at 100% 0%, rgba(233,124,42,.20), transparent 50%),
+           #f7f3ec; }
+  .page { height: 100%; max-width: 1120px; margin: 0 auto; padding: 24px; display: grid;
+          grid-template-columns: minmax(0, 1fr) 420px; gap: 48px; align-items: center; }
 
-  /* Header: white band with the logo, then an orange-white-green strip */
-  header { background: #fff; box-shadow: 0 2px 12px rgba(31,42,36,.06); position: relative; z-index: 1; }
-  .bar { max-width: 860px; margin: 0 auto; padding: 12px 18px; display: flex; align-items: center; gap: 14px; }
-  .logo { width: 60px; height: 60px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
-  .logo img { width: 100%; height: 100%; object-fit: contain; }
-  .logo span { width: 52px; height: 52px; border-radius: 50%; background: var(--orange); color: #fff;
-               display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
-  .title { flex: 1; min-width: 0; }
-  .title h1 { margin: 0; font-size: 21px; font-weight: 700; color: var(--green-dark); letter-spacing: .2px; }
-  .title h1 b { color: var(--orange); font-weight: 700; }
-  .title p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
-  .tagline { font-size: 14px; color: var(--green); font-weight: 600; white-space: nowrap; }
-  .strip { height: 4px; background: linear-gradient(90deg, var(--orange) 0 33%, #fff 33% 67%, var(--green) 67% 100%); }
+  .brand img { width: 120px; height: 120px; object-fit: contain; background: #fff; border-radius: 50%; padding: 8px;
+               box-shadow: 0 10px 30px rgba(53,93,58,.15); }
+  .brand h1 { margin: 22px 0 6px; font: 700 48px/1.05 "Poppins", "Noto Sans", sans-serif; color: var(--gd); }
+  .brand h1 span { color: var(--o); }
+  .brand .tag { font: 600 22px/1.3 "Poppins", "Noto Sans Devanagari", sans-serif; color: var(--o); margin: 0 0 22px; }
+  .brand ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; max-width: 440px; }
+  .brand li { display: flex; gap: 12px; align-items: center; font-size: 16px; }
+  .brand li svg { width: 34px; height: 34px; flex: none; padding: 7px; border-radius: 10px; background: #fff; color: var(--g);
+                  box-shadow: 0 2px 8px rgba(0,0,0,.06); }
 
-  /* Chat area */
-  main { flex: 1; overflow-y: auto; }
-  #chat { max-width: 860px; margin: 0 auto; padding: 22px 18px 8px; }
-  .row { display: flex; gap: 10px; margin: 12px 0; align-items: flex-end; }
+  .widget { height: min(700px, calc(100vh - 48px)); display: flex; flex-direction: column; background: #fff; border-radius: 24px;
+            overflow: hidden; box-shadow: 0 24px 60px rgba(31,36,32,.18), 0 2px 6px rgba(31,36,32,.06); }
+  .whead { background: var(--o); color: #fff; padding: 14px 16px; display: flex; align-items: center; gap: 12px;
+           background-image: linear-gradient(135deg, var(--o), var(--od)); }
+  .whead .pic { position: relative; width: 44px; height: 44px; flex: none; }
+  .whead .pic img { width: 100%; height: 100%; object-fit: contain; border-radius: 50%; background: #fff; padding: 2px; }
+  .whead .pic i { position: absolute; right: -1px; bottom: 1px; width: 12px; height: 12px; border-radius: 50%; background: #5fc46a;
+                  border: 2px solid #fff; }
+  .whead .who { flex: 1; line-height: 1.25; }
+  .whead b { display: block; font: 600 17px/1.2 "Poppins", "Noto Sans", sans-serif; }
+  .whead small { font-size: 12.5px; opacity: .92; }
+  .whead .tag { font: 600 13px/1.2 "Poppins", "Noto Sans Devanagari", sans-serif; opacity: .95; display: none; }
+  .wstrip { height: 3px; background: linear-gradient(90deg, var(--o) 0 33.3%, #fff 33.3% 66.6%, var(--g) 66.6% 100%); }
+
+  #scroller { flex: 1; overflow-y: auto; background: #fcfbf8; }
+  #chat { padding: 16px 14px 6px; }
+  .row { display: flex; gap: 8px; margin: 10px 0; align-items: flex-end; }
   .row.user { justify-content: flex-end; }
-  .avatar { width: 32px; height: 32px; border-radius: 50%; background: #fff; border: 1px solid var(--line);
-            flex-shrink: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; }
-  .avatar img { width: 100%; height: 100%; object-fit: contain; }
-  .msg { padding: 11px 15px; border-radius: 16px; max-width: 78%; white-space: pre-wrap; line-height: 1.5;
-         font-size: 15px; animation: rise .25s ease-out; }
-  .row.user .msg { background: linear-gradient(135deg, var(--orange), var(--orange-dark)); color: #fff;
-                   border-bottom-right-radius: 4px; box-shadow: 0 2px 8px rgba(233,124,42,.25); }
-  .row.bot .msg { background: var(--paper); border: 1px solid var(--line); border-bottom-left-radius: 4px;
-                  box-shadow: 0 1px 4px rgba(31,42,36,.05); }
-  @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .av { width: 28px; height: 28px; flex: none; border-radius: 50%; overflow: hidden; background: #fff; border: 1px solid var(--line); }
+  .av img { width: 100%; height: 100%; object-fit: contain; }
+  .msg { white-space: pre-wrap; max-width: 82%; padding: 9px 13px; font-size: 14.5px; animation: rise .2s ease-out; }
+  .bot .msg { background: var(--gs); border-radius: 16px 16px 16px 4px; }
+  .user .msg { background: var(--o); color: #fff; border-radius: 16px 16px 4px 16px; }
+  .hello .msg { background: var(--gs); border-radius: 16px 16px 16px 4px; }
+  .hello .msg strong { color: var(--gd); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px 36px; }
+  .chip { font: inherit; font-size: 13.5px; color: var(--od); background: #fff; border: 1.5px solid #f3c9a6; border-radius: 999px;
+          padding: 6px 12px; cursor: pointer; min-height: 36px; transition: background .15s, color .15s; }
+  .chip:hover { background: var(--o); border-color: var(--o); color: #fff; }
+  .chip:focus-visible { outline: 3px solid var(--g); outline-offset: 2px; }
+  @keyframes rise { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+  .dots { display: inline-flex; gap: 4px; padding: 5px 0; }
+  .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--g); animation: blink 1.2s infinite; }
+  .dots i:nth-child(2) { animation-delay: .2s; }
+  .dots i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .3; } 40% { opacity: 1; } }
 
-  /* Welcome card */
-  .welcome { background: #fff; border: 1px solid var(--line); border-top: 4px solid var(--orange);
-             border-radius: 16px; padding: 18px 20px; margin-bottom: 8px; box-shadow: 0 2px 10px rgba(31,42,36,.05); }
-  .welcome h2 { margin: 0 0 4px; font-size: 18px; color: var(--green-dark); }
-  .welcome p { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
-  .chip { background: var(--green-soft); color: var(--green-dark); border: 1px solid #d3e5d5; border-radius: 999px;
-          padding: 7px 13px; font: inherit; font-size: 13px; cursor: pointer; }
-  .chip:hover { background: var(--green); color: #fff; border-color: var(--green); }
+  .wfoot { border-top: 1px solid var(--line); padding: 10px 12px 8px; background: #fff; }
+  form { display: flex; align-items: flex-end; gap: 8px; }
+  textarea { flex: 1; resize: none; outline: 0; font: inherit; font-size: 16px; line-height: 1.45; color: var(--ink);
+             height: 42px; max-height: 120px; padding: 9px 14px; border-radius: 21px; border: 1.5px solid transparent; background: #f3f0eb; }
+  textarea:focus { border-color: var(--o); background: #fff; }
+  .send { width: 42px; height: 42px; flex: none; border: 0; border-radius: 50%; cursor: pointer; display: grid; place-items: center;
+          background: var(--g); color: #fff; transition: background .15s, transform .15s; }
+  form.ready .send { background: var(--o); }
+  .send:hover { transform: translateY(-1px); }
+  .send:disabled { opacity: .55; cursor: wait; }
+  .send:focus-visible { outline: 3px solid var(--o); outline-offset: 2px; }
+  .note { margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--mut); text-align: center; }
+  .note b { color: var(--gd); font-weight: 600; }
 
-  /* Typing dots */
-  .dots { display: inline-flex; gap: 4px; padding: 4px 2px; }
-  .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--orange); animation: blink 1.2s infinite; }
-  .dots i:nth-child(2) { animation-delay: .2s; background: var(--muted); }
-  .dots i:nth-child(3) { animation-delay: .4s; background: var(--green); }
-  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
-
-  /* Input area */
-  .footer { background: rgba(255,255,255,.92); border-top: 1px solid var(--line); backdrop-filter: blur(6px); }
-  form { display: flex; gap: 10px; padding: 12px 18px 6px; max-width: 860px; margin: 0 auto; }
-  textarea { flex: 1; resize: none; padding: 13px 14px; border: 1px solid #ddd4c8; border-radius: 14px;
-             font: inherit; font-size: 15px; height: 50px; background: #fff; }
-  textarea:focus { outline: none; border-color: var(--orange); box-shadow: 0 0 0 3px var(--orange-soft); }
-  button.send { background: linear-gradient(135deg, var(--orange), var(--orange-dark)); color: #fff; border: 0;
-                border-radius: 14px; padding: 0 22px; font: inherit; font-weight: 600; cursor: pointer;
-                box-shadow: 0 2px 8px rgba(233,124,42,.3); }
-  button.send:hover { filter: brightness(1.05); }
-  button.send:disabled { opacity: .5; cursor: default; box-shadow: none; }
-  .note { max-width: 860px; margin: 0 auto; padding: 0 18px 10px; font-size: 12px; color: var(--muted); }
-  .note b { color: var(--green); font-weight: 600; }
-
-  @media (max-width: 600px) {
-    .tagline { display: none; }
-    .logo { width: 48px; height: 48px; }
-    .title h1 { font-size: 18px; }
-    .msg { max-width: 88%; }
+  @media (max-width: 880px) {
+    .page { display: block; padding: 0; height: 100%; }
+    .brand { display: none; }
+    .widget { height: 100%; border-radius: 0; box-shadow: none; }
+    .whead .tag { display: block; }
   }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<header>
-  <div class="bar">
-    <div class="logo"><img src="/logo" alt="Sahakar Sarathi" onerror="this.replaceWith(Object.assign(document.createElement('span'),{textContent:'SSPL'}))"></div>
-    <div class="title">
-      <h1>Sahakar <b>Bodh</b></h1>
-      <p>Your SSPL assistant</p>
-    </div>
-    <div class="tagline">साथ जुड़ें साथ बढ़ें</div>
-  </div>
-  <div class="strip"></div>
-</header>
+<div class="page">
+  <section class="brand">
+    <img src="/logo" alt="Sahakar Sarathi" onerror="lg(this)">
+    <h1>Sahakar <span>Bodh</span></h1>
+    <p class="tag" lang="hi">साथ जुड़ें साथ बढ़ें</p>
+    <ul>
+      <li><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 2 7v2h20V7zM4 11v7h3v-7zm6.5 0v7h3v-7zM17 11v7h3v-7zM2 20v2h20v-2z"/></svg>Ask about SSPL and its services for cooperative banks</li>
+      <li><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 4h16v12H7l-3 3zm3 4v2h10V8zm0 3v2h7v-2z"/></svg>Supports major Indian languages</li>
+      <li><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5zm-1.2 14.2-3.5-3.5 1.4-1.4 2.1 2.1 4.6-4.6 1.4 1.4z"/></svg>Never share account numbers or OTPs here</li>
+    </ul>
+  </section>
 
-<main>
-  <div id="chat">
-    <div class="welcome">
-      <h2>Namaste, I am Sahakar Bodh, your SSPL assistant.</h2>
-      <p>How can I help you today? Try one of these, or type your own question.</p>
-      <div class="chips">
-        <button class="chip" type="button">What is Sahakar Sarathi?</button>
-        <button class="chip" type="button">What services does SSPL offer?</button>
-        <button class="chip" type="button">What is cyber security?</button>
+  <section class="widget" aria-label="Sahakar Bodh chat">
+    <div class="whead">
+      <div class="pic"><img src="/logo" alt="" onerror="lg(this)"><i></i></div>
+      <div class="who"><b>Sahakar Bodh</b><small>Your SSPL assistant</small></div>
+      <div class="tag" lang="hi">साथ जुड़ें साथ बढ़ें</div>
+    </div>
+    <div class="wstrip"></div>
+    <main id="scroller">
+      <div id="chat">
+        <div class="row bot hello">
+          <div class="av"><img src="/logo" alt="" onerror="lg(this)"></div>
+          <div class="msg"><strong>Namaste, I am Sahakar Bodh, your SSPL assistant.</strong>
+How can I help you today?</div>
+        </div>
+        <div class="chips">
+          <button class="chip" type="button">What is Sahakar Sarathi?</button>
+          <button class="chip" type="button">What services does SSPL offer?</button>
+          <button class="chip" type="button">What is cyber security?</button>
+        </div>
       </div>
+    </main>
+    <div class="wfoot">
+      <form id="form">
+        <textarea id="q" rows="1" placeholder="Type your question..." aria-label="Your question" autofocus></textarea>
+        <button class="send" id="send" type="submit" aria-label="Send" title="Send">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </form>
+      <div class="note"><b>Supports major Indian languages.</b> Don't share account numbers, OTPs or personal details.</div>
     </div>
-  </div>
-</main>
-
-<div class="footer">
-  <form id="form">
-    <textarea id="q" placeholder="Type your question..." autofocus></textarea>
-    <button class="send" id="send">Send</button>
-  </form>
-  <div class="note"><b>Supports major Indian languages.</b> Please don't share account numbers, OTPs or other personal details.</div>
+  </section>
 </div>
 
 <script>
+  // Chat behaviour (same for every design): POST /chat with {message, history}, reply shown as plain text.
   const chat = document.getElementById("chat");
-  const scroller = document.querySelector("main");
+  const scroller = document.getElementById("scroller");
   const box = document.getElementById("q");
   const send = document.getElementById("send");
-  let history = [];  // this conversation only; gone when the page is refreshed
+  const form = document.getElementById("form");
+  let past = [];  // this conversation only; gone when the page is refreshed
 
   function add(text, who) {
     const row = document.createElement("div");
     row.className = "row " + who;
     if (who === "bot") {
       const av = document.createElement("div");
-      av.className = "avatar";
+      av.className = "av";
       const img = document.createElement("img");
-      img.src = "/logo"; img.alt = "";
-      img.onerror = () => img.remove();
+      img.alt = "";
+      img.onerror = () => lg(img);
+      img.src = "/logo";
       av.appendChild(img);
       row.appendChild(av);
     }
@@ -165,11 +184,18 @@
     return row;
   }
 
+  function grow() {
+    box.style.height = "auto";
+    box.style.height = Math.min(box.scrollHeight, 140) + "px";
+    form.classList.toggle("ready", box.value.trim() !== "");
+  }
+
   async function ask(e, preset) {
     if (e) e.preventDefault();
     const question = (preset || box.value).trim();
     if (!question || send.disabled) return;
     box.value = "";
+    grow();
     send.disabled = true;
     add(question, "user");
     const wait = add(null, "bot");
@@ -178,7 +204,7 @@
       const res = await fetch("/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: question, history: history.slice(-10) })
+        body: JSON.stringify({ message: question, history: past.slice(-10) })
       });
       reply = (await res.json()).reply;
     } catch (err) {
@@ -186,16 +212,20 @@
     }
     wait.remove();
     add(reply, "bot");
-    history.push({ role: "user", text: question }, { role: "assistant", text: reply });
+    past.push({ role: "user", text: question }, { role: "assistant", text: reply });
     send.disabled = false;
     box.focus();
   }
 
-  document.getElementById("form").addEventListener("submit", ask);
+  form.addEventListener("submit", ask);
+  box.addEventListener("input", grow);
   box.addEventListener("keydown", e => {
-    if (e.key === "Enter" && !e.shiftKey) ask(e);  // Enter sends, Shift+Enter adds a line
+    // Enter sends, Shift+Enter adds a line; no send while an Indian-language keyboard is still composing a word
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) ask(e);
   });
-  document.querySelectorAll(".chip").forEach(c => c.addEventListener("click", () => ask(null, c.textContent)));
+  document.querySelectorAll(".chip").forEach(c =>
+    c.addEventListener("click", () => ask(null, c.dataset.q || c.textContent.trim())));
+
 </script>
 </body>
 </html>
