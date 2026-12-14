@@ -95,3 +95,6 @@ Then open http://localhost:8080.
 - **Settings file in the bucket:** today the settings are environment variables and guardrails.txt, changed with one gcloud command or a redeploy.
 - **Topic routing across the five corpora:** one saarthi-all corpus does the same job with less code.
 - **Sign-in for named people only:** deploy with --no-allow-unauthenticated and turn on Identity-Aware Proxy.
+
+## Logo
+Save the official SSPL logo next to `main.py` as `logo.png` (or `logo.svg` / `logo.jpg`) before you deploy. The page shows it in the header and as the browser tab icon. Without it, the header shows an orange "SSPL" badge.

@@ -182,7 +182,7 @@ def answer(question, history):
     docs = "\n\n".join(f"[Document: {name}]\n{text}" for name, text in passages)
 
     # Step 4: answer from the passages only
-    system = GUARDRAILS + "\n\nDOCUMENTS (the only source of facts you may use):\n" + (
+    system = GUARDRAILS + "\n\nDOCUMENTS (the only source for SSPL, regulatory and compliance facts):\n" + (
         docs or "No matching documents were found."
     )
     reply = gemini(system, past + [{"role": "user", "parts": [{"text": question}]}])
@@ -193,6 +193,15 @@ def answer(question, history):
 @app.get("/")
 def home():
     return send_file(HERE / "index.html")
+
+
+@app.get("/logo")
+def logo():
+    # Put the official SSPL logo next to main.py as logo.png (or logo.svg / logo.jpg).
+    for name in ("logo.png", "logo.svg", "logo.jpg", "logo.jpeg", "logo.webp"):
+        if (HERE / name).exists():
+            return send_file(HERE / name)
+    return "", 404  # the page then shows an "SSPL" badge instead
 
 
 @app.get("/healthz")
