@@ -116,12 +116,20 @@ def gemini(system, contents):
     config = {"maxOutputTokens": 4096}
     if MODEL.startswith("gemini-2"):
         config["temperature"] = 0.2  # newer Gemini models work best at their default
+    # Keep thinking (and its token cost) as low as the model allows.
+    if MODEL.startswith("gemini-2.5"):
+        config["thinkingConfig"] = {"thinkingBudget": 0}  # 2.5 Flash / Flash-Lite: thinking fully off
+    elif MODEL.startswith("gemini-3"):
+        config["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}  # 3.x: lowest level; cannot be fully off
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": contents,
         "generationConfig": config,
     }
     data = call("POST", f"/publishers/google/models/{MODEL}:generateContent", body)
+    usage = data.get("usageMetadata") or {}
+    log.info("tokens: input=%s output=%s thinking=%s", usage.get("promptTokenCount"),
+             usage.get("candidatesTokenCount"), usage.get("thoughtsTokenCount", 0))
     parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts", [])
     return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
 
