@@ -10,10 +10,15 @@ Everything runs in asia-south1 (Mumbai). Nothing talks to Google at start-up,
 so the server always starts and listens on $PORT, even if a setting is wrong.
 Problems show up as a message in the chat and a line in the Cloud Run logs.
 """
+import datetime
+import hashlib
+import json
 import logging
 import os
 import re
 import threading
+import time
+import uuid
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file
@@ -25,6 +30,11 @@ CORPUS = os.environ.get("CORPUS", "saarthi-all")  # RAG Engine corpus name (or f
 TOP_K = int(os.environ.get("TOP_K", "10"))  # how many passages to fetch per question
 MAX_MESSAGES = 10  # chat memory: last 5 questions + 5 answers
 MAX_CHARS = 1500  # earlier messages are cut to this length
+
+# Usage log in BigQuery. Leave BQ_TABLE empty to switch logging off.
+BQ_DATASET = os.environ.get("BQ_DATASET", "sahakar_bodh_logs")
+BQ_TABLE = os.environ.get("BQ_TABLE", "chat_log")
+BQ_LOCATION = "asia-south1"  # the dataset lives in Mumbai too
 
 HERE = Path(__file__).parent
 GUARDRAILS = (HERE / "guardrails.txt").read_text(encoding="utf-8")
@@ -111,8 +121,8 @@ def corpus_name():
     raise RuntimeError(f"No RAG corpus named '{CORPUS}' in {LOCATION}. Corpora found: {found}")
 
 
-def gemini(system, contents):
-    """Ask Gemini once and return its text."""
+def gemini(system, contents, usage=None):
+    """Ask Gemini once and return its text. Adds its token counts to `usage` if given."""
     config = {"maxOutputTokens": 4096}
     if MODEL.startswith("gemini-2"):
         config["temperature"] = 0.2  # newer Gemini models work best at their default
@@ -127,9 +137,15 @@ def gemini(system, contents):
         "generationConfig": config,
     }
     data = call("POST", f"/publishers/google/models/{MODEL}:generateContent", body)
-    usage = data.get("usageMetadata") or {}
-    log.info("tokens: input=%s output=%s thinking=%s", usage.get("promptTokenCount"),
-             usage.get("candidatesTokenCount"), usage.get("thoughtsTokenCount", 0))
+    meta = data.get("usageMetadata") or {}
+    log.info("tokens: input=%s output=%s thinking=%s", meta.get("promptTokenCount"),
+             meta.get("candidatesTokenCount"), meta.get("thoughtsTokenCount", 0))
+    if usage is not None:
+        usage["input_tokens"] += meta.get("promptTokenCount") or 0
+        usage["output_tokens"] += meta.get("candidatesTokenCount") or 0
+        usage["thinking_tokens"] += meta.get("thoughtsTokenCount") or 0
+        usage["total_tokens"] += meta.get("totalTokenCount") or 0
+        usage["gemini_calls"] += 1
     parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts", [])
     return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
 
@@ -166,12 +182,14 @@ def tidy_history(history):
     return contents
 
 
-def answer(question, history):
+def answer(question, history, info):
+    """Answer one question. Fills `info` with the search query, sources and token counts for the log."""
     if PERSONAL_NUMBER.search(question):
         return PERSONAL_REPLY, "blocked-personal"
     if MONEY_WORDS.search(question):
         return MONEY_REPLY, "blocked-money"
 
+    usage = info["usage"]
     past = tidy_history(history)
     if past and past[-1]["role"] == "user":  # an unanswered question; fold it into this one
         past.pop()
@@ -183,18 +201,67 @@ def answer(question, history):
         "in English for the user's latest question, filling in anything a follow-up leaves out "
         "from the earlier chat. Output only the query.",
         [{"role": "user", "parts": [{"text": f"Earlier chat:\n{transcript or '(none)'}\n\nLatest question:\n{question}"}]}],
+        usage,
     ) or question
+    info["search_query"] = query
 
     # Step 3: search the corpus
     passages = search(query)
+    info["sources"] = sorted({name for name, _ in passages})
     docs = "\n\n".join(f"[Document: {name}]\n{text}" for name, text in passages)
 
     # Step 4: answer from the passages only
     system = GUARDRAILS + "\n\nDOCUMENTS (the only source for SSPL, regulatory and compliance facts):\n" + (
         docs or "No matching documents were found."
     )
-    reply = gemini(system, past + [{"role": "user", "parts": [{"text": question}]}])
+    reply = gemini(system, past + [{"role": "user", "parts": [{"text": question}]}], usage)
     return reply or ERROR_REPLY, "answered" if passages else "not-found"
+
+
+# ---------------------------------------------------------------- usage log (BigQuery)
+def mask(text):
+    """Hide long numbers (account, phone, Aadhaar) before anything is stored."""
+    return PERSONAL_NUMBER.sub("[number removed]", text or "")
+
+
+def who_is_asking(data):
+    """Where the question came from: the browser's own details plus what Cloud Run passes on."""
+    h = request.headers
+    ip = (h.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
+    # Signed-in user, only when the service sits behind Identity-Aware Proxy.
+    user = (h.get("X-Goog-Authenticated-User-Email") or "").replace("accounts.google.com:", "")
+    return {
+        "session_id": str(data.get("session_id", ""))[:64],
+        "source": str(data.get("source", ""))[:100],  # e.g. ?src=pune-dccb in the link you share
+        "user_email": user[:200],
+        # A one-way hash, so you can count repeat visitors without storing the raw IP.
+        "ip_hash": hashlib.sha256((ip + os.environ.get("IP_SALT", "saarthi")).encode()).hexdigest()[:16] if ip else "",
+        "country": h.get("X-Client-Geo-Country", ""),  # filled only behind a Google load balancer
+        "region": h.get("X-Client-Geo-Region", ""),
+        "city": h.get("X-Client-Geo-City", ""),
+        "user_agent": (h.get("User-Agent") or "")[:300],
+        "page_url": str(data.get("page_url", ""))[:300],
+        "referrer": str(data.get("referrer", "") or h.get("Referer", ""))[:300],
+        "browser_language": str(data.get("language", ""))[:20],
+    }
+
+
+def save_row(row):
+    """Add one row to BigQuery. A failure is logged and never reaches the user."""
+    if not BQ_TABLE:
+        return
+    try:
+        session, project = google()
+        url = (f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}"
+               f"/datasets/{BQ_DATASET}/tables/{BQ_TABLE}/insertAll")
+        body = {"rows": [{"insertId": row["request_id"], "json": row}]}
+        resp = session.post(url, json=body, timeout=10)
+        errors = resp.json().get("insertErrors") if resp.ok else None
+        if resp.status_code >= 400 or errors:
+            detail = json.dumps(errors) if errors else resp.text
+            log.error("BigQuery log failed %s: %s", resp.status_code, detail[:400])
+    except Exception as e:
+        log.error("BigQuery log failed: %s", e)
 
 
 # ---------------------------------------------------------------- web routes
@@ -223,12 +290,34 @@ def chat():
     question = str(data.get("message", "")).strip()[:2000]
     if not question:
         return jsonify(reply="Please type a question.")
+    started = time.time()
+    info = {"usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0,
+                      "total_tokens": 0, "gemini_calls": 0},
+            "search_query": "", "sources": []}
+    error = ""
     try:
-        reply, outcome = answer(question, data.get("history"))
+        reply, outcome = answer(question, data.get("history"), info)
     except Exception as e:  # show a friendly message, keep the detail in the logs
         log.error("Could not answer: %s", e)
-        return jsonify(reply=ERROR_REPLY)
+        reply, outcome, error = ERROR_REPLY, "error", str(e)[:500]
     log.info("outcome=%s question_chars=%d", outcome, len(question))
+
+    save_row({
+        "request_id": str(uuid.uuid4()),
+        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        **who_is_asking(data),
+        "question": mask(question),
+        "search_query": mask(info["search_query"]),
+        "reply": reply,
+        "outcome": outcome,
+        "sources": info["sources"],
+        **info["usage"],
+        "model": MODEL,
+        "corpus": CORPUS,
+        "turn": len(data.get("history") or []) // 2 + 1,
+        "latency_ms": int((time.time() - started) * 1000),
+        "error": error,
+    })
     return jsonify(reply=reply)
 
 
