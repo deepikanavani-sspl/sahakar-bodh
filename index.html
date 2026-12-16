@@ -176,7 +176,13 @@ How can I help you today?</div>
   const box = document.getElementById("q");
   const send = document.getElementById("send");
   const form = document.getElementById("form");
-  let past = [];  // this conversation only; gone when the page is refreshed
+  // Chat memory for this tab only (gone on refresh): a short summary the server writes,
+  // plus the last question and answer, which the server folds into the summary next time.
+  let summary = "", last = null, turn = 0;
+  // A random id for this visit, so the usage log can group one conversation. No personal data.
+  const sessionId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+  // Where the visitor came from: add ?src=<name> to each link you share, e.g. ?src=pune-dccb
+  const source = new URLSearchParams(location.search).get("src") || "";
 
   function add(text, who) {
     const row = document.createElement("div");
@@ -224,15 +230,22 @@ How can I help you today?</div>
       const res = await fetch("/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: question, history: past.slice(-10) })
+        body: JSON.stringify({
+          message: question, summary: summary, last: last, turn: turn + 1,
+          session_id: sessionId, source: source, page_url: location.href,
+          referrer: document.referrer, language: navigator.language
+        })
       });
-      reply = (await res.json()).reply;
+      const data = await res.json();
+      reply = data.reply;
+      if (typeof data.summary === "string") summary = data.summary;
     } catch (err) {
       reply = "Sorry, I couldn't reach the server. Please try again.";
     }
     wait.remove();
     add(reply, "bot");
-    past.push({ role: "user", text: question }, { role: "assistant", text: reply });
+    last = { question: question, answer: reply };
+    turn += 1;
     send.disabled = false;
     box.focus();
   }

@@ -27,7 +27,7 @@ How a question is answered:
 3. RAG Engine searches your corpus (saarthi-all by default) for the 10 best passages.
 4. Gemini answers from those passages only, following guardrails.txt, in the user's language, with a Sources line.
 
-Chat memory is the last 10 messages, kept in the browser tab. A refresh starts a fresh chat.
+Chat memory is a short running summary (at most 120 words) plus the last question and answer, kept in the browser tab. Each question, one Gemini call folds the last answer into the summary and writes the search query; the answer call sees only the summary, not earlier answers. A refresh starts a fresh chat.
 
 ## Before you deploy
 
@@ -57,7 +57,7 @@ gcloud run deploy sspl-bot-3 --source . --region asia-south1 \
 
 Answer Y if it asks to create a repository. It ends with a Service URL: that is your chat link. Anyone with the link can chat.
 
-The add-iam-policy-binding line gives the app's service account the Vertex AI User role, which is the only role it needs (no bucket or BigQuery roles any more).
+The add-iam-policy-binding line gives the app's service account the Vertex AI User role, which it needs to call Gemini and RAG Engine. The usage log needs two BigQuery roles too, set up in the next section.
 
 **If the build fails again**, give the same service account the Cloud Run Builder role, then run the deploy line again:
 
@@ -79,6 +79,47 @@ Open the link and run the test table from Step 5 of your guide. If you get "Sorr
 
 To change a setting without rebuilding: `gcloud run services update sspl-bot-3 --region asia-south1 --update-env-vars MODEL=...`
 
+## Cost settings (input tokens)
+
+Most input tokens are the passages sent to Gemini. Change these without rebuilding:
+`gcloud run services update sspl-bot-3 --region asia-south1 --update-env-vars KEEP=3,TOP_K=10`
+
+| Setting | Default | What it does |
+|---|---|---|
+| TOP_K | 10 | Candidate passages fetched from the corpus |
+| RERANKER | semantic-ranker-default@latest | Vertex AI Ranking model that re-orders the candidates. Empty turns it off |
+| KEEP | 4 | Best passages actually sent to Gemini |
+| MAX_PASSAGE_CHARS | 0 | Cut each passage to this length; 0 = never cut (default) |
+
+If the ranker isn't available in Mumbai, the log shows "Re-ranking not available" once and the bot carries on without it.
+
+## Usage log in BigQuery
+
+Each question adds one row to `sahakar_bodh_logs.chat_log`: time, a visit id, where it came from (?src= tag, page, referrer, browser, language, a hashed IP), the question with long numbers removed, the search query, the reply, the outcome, the PDFs used, the Gemini tokens (input, output, thinking, total) and the time taken. The table's columns are in schema.json. To switch logging off, set BQ_TABLE to empty.
+
+Set it up once, in Cloud Shell, from the app folder:
+
+```
+bq --location=asia-south1 mk --dataset sspl-bot:sahakar_bodh_logs
+bq mk --table --time_partitioning_field created_at sspl-bot:sahakar_bodh_logs.chat_log ./schema.json
+gcloud projects add-iam-policy-binding sspl-bot \
+  --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+  --role="roles/bigquery.dataEditor"
+gcloud projects add-iam-policy-binding sspl-bot \
+  --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+  --role="roles/bigquery.jobUser"
+```
+
+If you made the table before the India-time column existed, add it once (before redeploying):
+
+```
+bq query --use_legacy_sql=false 'ALTER TABLE `sspl-bot.sahakar_bodh_logs.chat_log` ADD COLUMN created_at_ist DATETIME'
+```
+
+Then redeploy with the same `gcloud run deploy` line as before. To tell banks apart, share the link with a tag, for example `<Service URL>/?src=pune-dccb`.
+
+A failed log write never affects the chat; it shows in Cloud Run logs as "BigQuery log failed".
+
 ## Run it on your own computer (optional)
 
 ```
@@ -91,7 +132,6 @@ Then open http://localhost:8080.
 
 ## Optional extras, left out to keep it simple
 
-- **Usage log in BigQuery:** add a few lines after each answer to write a row with google-cloud-bigquery.
 - **Settings file in the bucket:** today the settings are environment variables and guardrails.txt, changed with one gcloud command or a redeploy.
 - **Topic routing across the five corpora:** one saarthi-all corpus does the same job with less code.
 - **Sign-in for named people only:** deploy with --no-allow-unauthenticated and turn on Identity-Aware Proxy.

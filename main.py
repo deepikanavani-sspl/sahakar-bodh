@@ -27,14 +27,18 @@ from flask import Flask, jsonify, request, send_file
 LOCATION = "asia-south1"  # Mumbai. Fixed on purpose: never "global".
 MODEL = os.environ.get("MODEL", "gemini-3.5-flash")  # a Gemini Flash model listed for Mumbai
 CORPUS = os.environ.get("CORPUS", "saarthi-all")  # RAG Engine corpus name (or full resource name)
-TOP_K = int(os.environ.get("TOP_K", "10"))  # how many passages to fetch per question
-MAX_MESSAGES = 10  # chat memory: last 5 questions + 5 answers
-MAX_CHARS = 1500  # earlier messages are cut to this length
+TOP_K = int(os.environ.get("TOP_K", "10"))  # how many candidate passages to fetch from the corpus
+KEEP = int(os.environ.get("KEEP", "4"))  # how many of the best passages go to Gemini (the main token cost)
+RERANKER = os.environ.get("RERANKER", "semantic-ranker-default@latest")  # Vertex AI Ranking model; "" = off
+MAX_PASSAGE_CHARS = int(os.environ.get("MAX_PASSAGE_CHARS", "0"))  # cut each passage to this length; 0 = never cut
+MAX_SUMMARY_CHARS = 3000  # safety cap on the chat summary the browser sends back (normally far shorter)
+MAX_LAST_CHARS = 20000  # safety cap on the last question/answer the browser sends back; not a normal cut
 
 # Usage log in BigQuery. Leave BQ_TABLE empty to switch logging off.
 BQ_DATASET = os.environ.get("BQ_DATASET", "sahakar_bodh_logs")
 BQ_TABLE = os.environ.get("BQ_TABLE", "chat_log")
 BQ_LOCATION = "asia-south1"  # the dataset lives in Mumbai too
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))  # India Standard Time
 
 HERE = Path(__file__).parent
 GUARDRAILS = (HERE / "guardrails.txt").read_text(encoding="utf-8")
@@ -121,9 +125,11 @@ def corpus_name():
     raise RuntimeError(f"No RAG corpus named '{CORPUS}' in {LOCATION}. Corpora found: {found}")
 
 
-def gemini(system, contents, usage=None):
+def gemini(system, contents, usage=None, json_out=False):
     """Ask Gemini once and return its text. Adds its token counts to `usage` if given."""
     config = {"maxOutputTokens": 4096}
+    if json_out:
+        config["responseMimeType"] = "application/json"
     if MODEL.startswith("gemini-2"):
         config["temperature"] = 0.2  # newer Gemini models work best at their default
     # Keep thinking (and its token cost) as low as the model allows.
@@ -150,59 +156,95 @@ def gemini(system, contents, usage=None):
     return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
 
 
+_ranker_ok = True  # set to False if the ranker is not available, so we stop trying
+
+
 def search(query):
-    """Find the passages in the corpus that best match an English query."""
+    """Fetch TOP_K candidate passages, re-rank them, and keep the best KEEP."""
+    global _ranker_ok
+    config = {"topK": TOP_K}
+    if RERANKER and _ranker_ok:
+        config["ranking"] = {"rankService": {"modelName": RERANKER}}
     body = {
         "vertexRagStore": {"ragResources": [{"ragCorpus": corpus_name()}]},
-        "query": {"text": query, "ragRetrievalConfig": {"topK": TOP_K}},
+        "query": {"text": query, "ragRetrievalConfig": config},
     }
-    data = call("POST", ":retrieveContexts", body)
+    try:
+        data = call("POST", ":retrieveContexts", body)
+    except RuntimeError as e:
+        if "ranking" not in config:
+            raise
+        log.error("Re-ranking not available, searching without it from now on: %s", e)
+        _ranker_ok = False
+        del config["ranking"]
+        data = call("POST", ":retrieveContexts", body)
+    contexts = (data.get("contexts") or {}).get("contexts", [])
+    if "ranking" not in config:
+        # No ranker: order by vector distance (smaller is closer), when the API gives one.
+        contexts.sort(key=lambda c: c.get("distance", c.get("score", 0)))
     passages = []
-    for c in (data.get("contexts") or {}).get("contexts", []):
+    for c in contexts[:KEEP]:
         source = c.get("sourceDisplayName") or c.get("sourceUri", "").rsplit("/", 1)[-1]
-        passages.append((source or "document", c.get("text", "")))
+        passages.append((source or "document", c.get("text", "")[:MAX_PASSAGE_CHARS or None]))
+    log.info("search: %d candidates, kept %d, ranked=%s, chars=%d", len(contexts), len(passages),
+             "ranking" in config, sum(len(t) for _, t in passages))
     return passages
 
 
 # ---------------------------------------------------------------- the bot
-def tidy_history(history):
-    """Keep the last few messages from the browser, in the shape Gemini expects."""
-    contents = []
-    for m in (history or [])[-MAX_MESSAGES:]:
-        role = "model" if m.get("role") == "assistant" else "user"
-        text = str(m.get("text", ""))[:MAX_CHARS].strip()
-        if not text:
-            continue
-        if contents and contents[-1]["role"] == role:  # Gemini wants user/model turns to alternate
-            contents[-1]["parts"][0]["text"] += "\n" + text
-        else:
-            contents.append({"role": role, "parts": [{"text": text}]})
-    while contents and contents[0]["role"] != "user":
-        contents.pop(0)
-    return contents
+def last_turn(data):
+    """The previous question and answer, sent back by the browser. Older tabs send `history` instead."""
+    last = data.get("last") or {}
+    q, a = str(last.get("question", "")), str(last.get("answer", ""))
+    if not q and data.get("history"):
+        hist = data["history"]
+        for i in range(len(hist) - 1, 0, -1):
+            if hist[i].get("role") == "assistant" and hist[i - 1].get("role") == "user":
+                q, a = str(hist[i - 1].get("text", "")), str(hist[i].get("text", ""))
+                break
+    return q[:MAX_LAST_CHARS].strip(), a[:MAX_LAST_CHARS].strip()
 
 
-def answer(question, history, info):
-    """Answer one question. Fills `info` with the search query, sources and token counts for the log."""
+def answer(question, data, info):
+    """Answer one question. Fills `info` with the search query, sources, new chat summary and token counts."""
+    summary = str(data.get("summary", ""))[:MAX_SUMMARY_CHARS].strip()
+    info["summary"] = summary
     if PERSONAL_NUMBER.search(question):
         return PERSONAL_REPLY, "blocked-personal"
     if MONEY_WORDS.search(question):
         return MONEY_REPLY, "blocked-money"
 
     usage = info["usage"]
-    past = tidy_history(history)
-    if past and past[-1]["role"] == "user":  # an unanswered question; fold it into this one
-        past.pop()
+    last_q, last_a = last_turn(data)
 
-    # Step 2: one English search query, so Hindi or Marathi questions still find English documents
-    transcript = "\n".join(f"{c['role']}: {c['parts'][0]['text']}" for c in past)
-    query = gemini(
-        "You turn a chat into a document search query. Write ONE short, complete search query "
-        "in English for the user's latest question, filling in anything a follow-up leaves out "
-        "from the earlier chat. Output only the query.",
-        [{"role": "user", "parts": [{"text": f"Earlier chat:\n{transcript or '(none)'}\n\nLatest question:\n{question}"}]}],
+    # Step 2: one Gemini call does two jobs: fold the last question and answer into a short running
+    # summary of the chat, and write one English search query (so Hindi or Marathi questions still
+    # find English documents). The full earlier answers are never sent to Gemini again.
+    prompt = (
+        f"Summary of the chat so far:\n{summary or '(none)'}\n\n"
+        f"Last question:\n{last_q or '(none)'}\n\nLast answer:\n{last_a or '(none)'}\n\n"
+        f"New question:\n{question}"
+    )
+    raw = gemini(
+        "You keep a chat summary and write a document search query. Return JSON with two keys. "
+        "\"summary\": an updated summary of the chat so far, folding the last question and answer "
+        "into the existing summary. Keep what the user asked, the key facts and rules given, names, "
+        "numbers and document names; drop greetings and repetition. At most 120 words, in English. "
+        "Do not include the new question. "
+        "\"query\": ONE short, complete search query in English for the new question, filling in "
+        "anything a follow-up leaves out from the summary.",
+        [{"role": "user", "parts": [{"text": prompt}]}],
         usage,
-    ) or question
+        json_out=True,
+    )
+    query = question
+    try:
+        out = json.loads(raw)
+        summary = str(out.get("summary") or summary).strip()[:MAX_SUMMARY_CHARS]
+        query = str(out.get("query") or question).strip()
+    except (ValueError, AttributeError):
+        log.error("Could not read summary/query JSON, using the question as the query")
+    info["summary"] = summary
     info["search_query"] = query
 
     # Step 3: search the corpus
@@ -210,11 +252,14 @@ def answer(question, history, info):
     info["sources"] = sorted({name for name, _ in passages})
     docs = "\n\n".join(f"[Document: {name}]\n{text}" for name, text in passages)
 
-    # Step 4: answer from the passages only
-    system = GUARDRAILS + "\n\nDOCUMENTS (the only source for SSPL, regulatory and compliance facts):\n" + (
+    # Step 4: answer from the passages only, with the chat summary for context
+    system = GUARDRAILS
+    if summary:
+        system += "\n\nEARLIER CHAT (summary, for context only; not a source of facts):\n" + summary
+    system += "\n\nDOCUMENTS (the only source for SSPL, regulatory and compliance facts):\n" + (
         docs or "No matching documents were found."
     )
-    reply = gemini(system, past + [{"role": "user", "parts": [{"text": question}]}], usage)
+    reply = gemini(system, [{"role": "user", "parts": [{"text": question}]}], usage)
     return reply or ERROR_REPLY, "answered" if passages else "not-found"
 
 
@@ -293,18 +338,20 @@ def chat():
     started = time.time()
     info = {"usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0,
                       "total_tokens": 0, "gemini_calls": 0},
-            "search_query": "", "sources": []}
+            "search_query": "", "sources": [], "summary": ""}
     error = ""
     try:
-        reply, outcome = answer(question, data.get("history"), info)
+        reply, outcome = answer(question, data, info)
     except Exception as e:  # show a friendly message, keep the detail in the logs
         log.error("Could not answer: %s", e)
         reply, outcome, error = ERROR_REPLY, "error", str(e)[:500]
     log.info("outcome=%s question_chars=%d", outcome, len(question))
 
+    now = datetime.datetime.now(datetime.timezone.utc)
     save_row({
         "request_id": str(uuid.uuid4()),
-        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "created_at": now.isoformat(),
+        "created_at_ist": now.astimezone(IST).strftime("%Y-%m-%dT%H:%M:%S"),  # India time, for easy reading
         **who_is_asking(data),
         "question": mask(question),
         "search_query": mask(info["search_query"]),
@@ -314,11 +361,11 @@ def chat():
         **info["usage"],
         "model": MODEL,
         "corpus": CORPUS,
-        "turn": len(data.get("history") or []) // 2 + 1,
+        "turn": int(data.get("turn") or len(data.get("history") or []) // 2 + 1),
         "latency_ms": int((time.time() - started) * 1000),
         "error": error,
     })
-    return jsonify(reply=reply)
+    return jsonify(reply=reply, summary=info["summary"])
 
 
 if __name__ == "__main__":  # local run: python main.py
