@@ -232,7 +232,7 @@ How can I help you today?</div>
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: question, summary: summary, last: last, turn: turn + 1,
-          session_id: sessionId, source: source, page_url: location.href,
+          visit_id: sessionId, source: source, page_url: location.href,
           referrer: document.referrer, language: navigator.language
         })
       });

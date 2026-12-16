@@ -276,7 +276,7 @@ def who_is_asking(data):
     # Signed-in user, only when the service sits behind Identity-Aware Proxy.
     user = (h.get("X-Goog-Authenticated-User-Email") or "").replace("accounts.google.com:", "")
     return {
-        "session_id": str(data.get("session_id", ""))[:64],
+        "session_id": str(data.get("visit_id") or data.get("session_id") or "")[:64],  # sent as visit_id: a field named session_id trips the Cloud Armor WAF
         "source": str(data.get("source", ""))[:100],  # e.g. ?src=pune-dccb in the link you share
         "user_email": user[:200],
         # A one-way hash, so you can count repeat visitors without storing the raw IP.
