@@ -1,0 +1,14 @@
+                  
+                  
+┌────────────────┐
+│ 1 Code Finding │
+└────────────────┘
+              
+    Dockerfile
+     ❱ home.claude.semgrep.semgrep-rules.dockerfile.audit.dockerfile-source-not-pinned
+          ❰❰ Blocking ❱❱
+          To ensure reproducible builds, pin Dockerfile `FROM` commands to a specific hash. You can find the
+          hash by running `docker pull python` and then  specify it with `python:3.12-slim@sha256:<hash goes
+          here>`                                                                                            
+                                                                                                            
+            1┆ FROM python:3.12-slim

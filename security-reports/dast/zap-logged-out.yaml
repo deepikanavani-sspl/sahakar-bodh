@@ -1,0 +1,39 @@
+env:
+  contexts:
+    - name: app
+      urls: ["https://localhost:8443"]
+      includePaths: ["https://localhost:8443.*"]
+      excludePaths: []
+      technology: {}
+  parameters: {failOnError: false, progressToStdout: true}
+jobs:
+  - type: passiveScan-config
+    parameters: {maxAlertsPerRule: 0, scanOnlyInScope: true, enableTags: false}
+
+  - type: requestor
+    requests:
+      - {url: "https://localhost:8443/", method: GET}
+      - {url: "https://localhost:8443/login?reason=logout&src=pune-dccb", method: GET}
+      - {url: "https://localhost:8443/auth/google?src=pune-dccb", method: GET}
+      - {url: "https://localhost:8443/auth/callback?state=abc&code=4%2F0abc&scope=email", method: GET}
+      - {url: "https://localhost:8443/session/status", method: GET}
+      - {url: "https://localhost:8443/session/ping", method: POST, data: "", headers: ["Content-Type: application/x-www-form-urlencoded"]}
+      - {url: "https://localhost:8443/chat", method: POST, headers: ["Content-Type: application/json"], data: '{"message":"What is SSPL?","memory":"","visit_id":"v1","source":"pune","page_url":"https://localhost:8443/","referrer":"","language":"en"}'}
+      - {url: "https://localhost:8443/logout", method: POST, data: "csrf_token=abc", headers: ["Content-Type: application/x-www-form-urlencoded"]}
+      - {url: "https://localhost:8443/health", method: GET}
+      - {url: "https://localhost:8443/about", method: GET}
+      - {url: "https://localhost:8443/privacy", method: GET}
+      - {url: "https://localhost:8443/terms", method: GET}
+  - type: spider
+    parameters: {context: app, maxDuration: 3}
+  - type: passiveScan-wait
+    parameters: {maxDuration: 5}
+  - type: activeScan
+    parameters: {context: app, maxScanDurationInMins: 25, threadPerHost: 6, addQueryParam: true}
+    policyDefinition: {defaultStrength: high, defaultThreshold: medium}
+  - type: passiveScan-wait
+    parameters: {maxDuration: 5}
+  - type: report
+    parameters: {template: traditional-html, reportDir: @OUT@, reportFile: zap-logged-out.html, reportTitle: "Sahakar Bodh - OWASP ZAP (logged-out)"}
+  - type: report
+    parameters: {template: traditional-json, reportDir: @OUT@, reportFile: zap-logged-out.json}

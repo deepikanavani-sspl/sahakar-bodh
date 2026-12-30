@@ -1,0 +1,17 @@
+{% extends "_base.html" %}
+{% block head %}<script src="/static/login.js?v={{ v }}" defer></script>{% endblock %}
+{% block body %}
+<div class="page signin">
+{% include "_brand.html" %}
+  <main class="card">
+    <img src="/logo" alt="Sahakar Sarathi">
+    {% if notice %}<p class="notice {{ notice[0] }}" role="status">{{ notice[1] }}</p>{% endif %}
+    <h2>Log in to {{ app_name }}</h2>
+    <p>Use your <strong>{{ domains }}</strong> Google account.</p>
+    <a class="btn" href="/auth/google{% if src %}?src={{ src }}{% endif %}">Log in with Google</a>
+    {% if logged_out %}<p class="small">On a shared computer? <a href="https://accounts.google.com/Logout" rel="noopener noreferrer">Log out of Google too</a>.</p>{% endif %}
+    <p class="small">Your questions and activity here are recorded with your email address, for security and to improve this service.</p>
+    <p class="small"><a href="/about">About</a> · <a href="/privacy">Privacy policy</a> · <a href="/terms">Terms of use</a></p>
+  </main>
+</div>
+{% endblock %}

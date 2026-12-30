@@ -1,0 +1,54 @@
+{% extends "_base.html" %}
+{% block head %}<script src="/static/session.js?v={{ v }}" defer></script>
+<script src="/static/chat.js?v={{ v }}" defer></script>{% endblock %}
+{% block body %}
+<div class="page">
+{% include "_brand.html" %}
+  <section class="widget" aria-label="{{ app_name }} chat">
+    <div class="whead">
+      <div class="pic"><img src="/logo" alt=""><i></i></div>
+      <div class="who"><b>{{ app_name }}</b><small>Your SSPL assistant</small></div>
+      <div class="tag" lang="hi">साथ जुड़ें साथ बढ़ें</div>
+    </div>
+    <div class="wstrip"></div>
+    <div class="me">
+      <span title="{{ user.email }}">{{ user.email }}</span>
+      <form method="post" action="/logout" id="logout">
+        <input type="hidden" name="csrf_token" value="{{ user.csrf }}">
+        <button class="linkbtn" type="submit">Log out</button>
+      </form>
+    </div>
+    <main id="scroller">
+      <div id="chat">
+        <div class="row bot hello">
+          <div class="av"><img src="/logo" alt=""></div>
+          <div class="msg"><strong>Namaste, I am {{ app_name }}, your SSPL assistant.</strong>
+How can I help you today?</div>
+        </div>
+        <div class="chips">
+          <button class="chip" type="button">What is Sahakar Sarathi?</button>
+           <button class="chip" type="button">जेन-एआई (GenAI) क्या है?</button>
+          <button class="chip" type="button">SSPL என்னென்ன சேவைகளை வழங்குகிறது?</button>
+          <button class="chip" type="button">সিবিএস (CBS) কী?</button>
+        </div>
+      </div>
+    </main>
+    <div class="wfoot">
+      <form id="form">
+        <textarea id="q" rows="1" placeholder="Type your question..." aria-label="Your question" autofocus></textarea>
+        <button class="send" id="send" type="submit" aria-label="Send" title="Send">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </form>
+      <div class="note">{{ app_name }} is an AI assistant and can make mistakes.</div>
+    </div>
+  </section>
+</div>
+
+<dialog id="warn" aria-labelledby="warn-title" data-csrf="{{ user.csrf }}" data-warn="{{ warn }}">
+  <h2 id="warn-title">Are you still there?</h2>
+  <p id="warn-text" role="timer"></p>
+  <button class="btn" type="button" id="stay">Stay logged in</button>
+  <button class="btn plain" type="submit" form="logout">Log out</button>
+</dialog>
+{% endblock %}

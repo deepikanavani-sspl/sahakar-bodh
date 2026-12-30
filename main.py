@@ -1,5 +1,6 @@
 """Sahakar Saarthi Assistant: a small chat web app for Cloud Run.
 
+Only people signed in with an allowed Google Workspace account reach the chat (see auth.py).
 For each question it:
   1. Refuses money/transaction questions and long numbers straight away (no AI call).
   2. Asks Gemini to turn the question (plus recent chat) into one English search query.
@@ -10,18 +11,23 @@ Everything runs in asia-south1 (Mumbai). Nothing talks to Google at start-up,
 so the server always starts and listens on $PORT, even if a setting is wrong.
 Problems show up as a message in the chat and a line in the Cloud Run logs.
 """
-import datetime
 import hashlib
 import json
 import logging
 import os
 import re
-import threading
 import time
 import uuid
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, abort, g, jsonify, render_template, request, send_file
+from itsdangerous import BadData, URLSafeSerializer
+
+import activity
+import auth
+import config
+import gcp
+import security
 
 # ---------------------------------------------------------------- settings
 LOCATION = "asia-south1"  # Mumbai. Fixed on purpose: never "global".
@@ -31,17 +37,11 @@ TOP_K = int(os.environ.get("TOP_K", "10"))  # how many candidate passages to fet
 KEEP = int(os.environ.get("KEEP", "4"))  # how many of the best passages go to Gemini (the main token cost)
 RERANKER = os.environ.get("RERANKER", "semantic-ranker-default@latest")  # Vertex AI Ranking model; "" = off
 MAX_PASSAGE_CHARS = int(os.environ.get("MAX_PASSAGE_CHARS", "0"))  # cut each passage to this length; 0 = never cut
-MAX_SUMMARY_CHARS = 3000  # safety cap on the chat summary the browser sends back (normally far shorter)
-MAX_LAST_CHARS = 20000  # safety cap on the last question/answer the browser sends back; not a normal cut
-
-# Usage log in BigQuery. Leave BQ_TABLE empty to switch logging off.
-BQ_DATASET = os.environ.get("BQ_DATASET", "sahakar_bodh_logs")
-BQ_TABLE = os.environ.get("BQ_TABLE", "chat_log")
-BQ_LOCATION = "asia-south1"  # the dataset lives in Mumbai too
-IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))  # India Standard Time
+MAX_SUMMARY_CHARS = 3000  # safety cap on the chat summary (normally far shorter)
+MAX_LAST_CHARS = 20000  # safety cap on the last answer kept as chat memory; not a normal cut
 
 HERE = Path(__file__).parent
-GUARDRAILS = (HERE / "guardrails.txt").read_text(encoding="utf-8")
+GUARDRAILS = (HERE / "guardrails.txt").read_text(encoding="utf-8").replace("Sahakar Bodh", config.APP_NAME)
 
 MONEY_REPLY = (
     "I can share general information only. I can't help with payments, transfers, "
@@ -66,37 +66,19 @@ PERSONAL_NUMBER = re.compile(r"\d{7,}|\b\d{4}\s\d{4}\s\d{4}\b")  # account no., 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("saarthi")
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 256 * 1024  # a chat message is far smaller
+security.init(app)
+app.register_blueprint(auth.bp)
 
 
 # ---------------------------------------------------------------- Google calls
-_lock = threading.Lock()
-_session = None
-_project = None
 _corpus_name = None
-
-
-def google():
-    """Sign in once with the Cloud Run service account (or your gcloud login locally)."""
-    global _session, _project
-    with _lock:
-        if _session is None:
-            import google.auth
-            from google.auth.transport.requests import AuthorizedSession
-
-            creds, found_project = google.auth.default(
-                scopes=["https://www.googleapis.com/auth/cloud-platform"]
-            )
-            _project = os.environ.get("GOOGLE_CLOUD_PROJECT") or found_project
-            if not _project:
-                raise RuntimeError("Set the GOOGLE_CLOUD_PROJECT environment variable.")
-            _session = AuthorizedSession(creds)
-    return _session, _project
 
 
 def call(method, path, body=None):
     """Call the Vertex AI REST API in Mumbai and return the JSON reply."""
-    session, project = google()
-    url = f"https://{LOCATION}-aiplatform.googleapis.com/v1/projects/{project}/locations/{LOCATION}{path}"
+    session, project = gcp.google()
+    url = f"{gcp.VERTEX_URL.format(location=LOCATION)}/v1/projects/{project}/locations/{LOCATION}{path}"
     resp = session.request(method, url, json=body, timeout=90)
     if resp.status_code >= 400:
         raise RuntimeError(f"Vertex AI said {resp.status_code} for {path}: {resp.text[:400]}")
@@ -144,7 +126,7 @@ def gemini(system, contents, usage=None, json_out=False):
     }
     data = call("POST", f"/publishers/google/models/{MODEL}:generateContent", body)
     meta = data.get("usageMetadata") or {}
-    log.info("tokens: input=%s output=%s thinking=%s", meta.get("promptTokenCount"),
+    log.info("gemini usage: input=%s output=%s thinking=%s", meta.get("promptTokenCount"),
              meta.get("candidatesTokenCount"), meta.get("thoughtsTokenCount", 0))
     if usage is not None:
         usage["input_tokens"] += meta.get("promptTokenCount") or 0
@@ -192,22 +174,28 @@ def search(query):
 
 
 # ---------------------------------------------------------------- the bot
-def last_turn(data):
-    """The previous question and answer, sent back by the browser. Older tabs send `history` instead."""
-    last = data.get("last") or {}
-    q, a = str(last.get("question", "")), str(last.get("answer", ""))
-    if not q and data.get("history"):
-        hist = data["history"]
-        for i in range(len(hist) - 1, 0, -1):
-            if hist[i].get("role") == "assistant" and hist[i - 1].get("role") == "user":
-                q, a = str(hist[i - 1].get("text", "")), str(hist[i].get("text", ""))
-                break
-    return q[:MAX_LAST_CHARS].strip(), a[:MAX_LAST_CHARS].strip()
+memory_signer = URLSafeSerializer(config.SESSION_SECRET or uuid.uuid4().hex, salt="chat-memory")
 
 
-def answer(question, data, info):
+def pack_memory(user, memory):
+    """Chat memory travels in the browser, signed, so it cannot be edited, or used after this login ends."""
+    return memory_signer.dumps({**memory, "login": user["login_id"]})
+
+
+def unpack_memory(user, packed):
+    """The memory this server signed earlier for this login, or an empty one."""
+    try:
+        memory = memory_signer.loads(str(packed or ""))
+        if memory.get("login") == user["login_id"]:
+            return memory
+    except BadData:
+        log.warning("Chat memory was missing or not valid; starting fresh")
+    return {}
+
+
+def answer(question, memory, info):
     """Answer one question. Fills `info` with the search query, sources, new chat summary and token counts."""
-    summary = str(data.get("summary", ""))[:MAX_SUMMARY_CHARS].strip()
+    summary = memory.get("summary", "")
     info["summary"] = summary
     if PERSONAL_NUMBER.search(question):
         return PERSONAL_REPLY, "blocked-personal"
@@ -215,7 +203,7 @@ def answer(question, data, info):
         return MONEY_REPLY, "blocked-money"
 
     usage = info["usage"]
-    last_q, last_a = last_turn(data)
+    last_q, last_a = memory.get("question", ""), memory.get("answer", "")
 
     # Step 2: one Gemini call does two jobs: fold the last question and answer into a short running
     # summary of the chat, and write one English search query (so Hindi or Marathi questions still
@@ -270,49 +258,54 @@ def mask(text):
 
 
 def who_is_asking(data):
-    """Where the question came from: the browser's own details plus what Cloud Run passes on."""
-    h = request.headers
-    ip = (h.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
-    # Signed-in user, only when the service sits behind Identity-Aware Proxy.
-    user = (h.get("X-Goog-Authenticated-User-Email") or "").replace("accounts.google.com:", "")
+    """The signed-in user, the visit and the device, for the usage log."""
     return {
-        "session_id": str(data.get("visit_id") or data.get("session_id") or "")[:64],  # sent as visit_id: a field named session_id trips the Cloud Armor WAF
-        "source": str(data.get("source", ""))[:100],  # e.g. ?src=pune-dccb in the link you share
-        "user_email": user[:200],
-        # A one-way hash, so you can count repeat visitors without storing the raw IP.
-        "ip_hash": hashlib.sha256((ip + os.environ.get("IP_SALT", "saarthi")).encode()).hexdigest()[:16] if ip else "",
-        "country": h.get("X-Client-Geo-Country", ""),  # filled only behind a Google load balancer
-        "region": h.get("X-Client-Geo-Region", ""),
-        "city": h.get("X-Client-Geo-City", ""),
-        "user_agent": (h.get("User-Agent") or "")[:300],
+        # sent as visit_id: a field named session_id trips the Cloud Armor WAF
+        "session_id": activity.clean(data.get("visit_id"), 64),
+        "source": activity.clean(data.get("source"), 100),  # e.g. ?src=pune-dccb in the link you share
+        "user_email": g.user["email"],
+        "user_id": g.user["sub"],
+        "login_id": g.user["login_id"],
         "page_url": str(data.get("page_url", ""))[:300],
-        "referrer": str(data.get("referrer", "") or h.get("Referer", ""))[:300],
-        "browser_language": str(data.get("language", ""))[:20],
+        "referrer": str(data.get("referrer", ""))[:300],
+        "browser_language": activity.clean(data.get("language"), 20),
+        **activity.device(),
     }
 
 
-def save_row(row):
-    """Add one row to BigQuery. A failure is logged and never reaches the user."""
-    if not BQ_TABLE:
-        return
-    try:
-        session, project = google()
-        url = (f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}"
-               f"/datasets/{BQ_DATASET}/tables/{BQ_TABLE}/insertAll")
-        body = {"rows": [{"insertId": row["request_id"], "json": row}]}
-        resp = session.post(url, json=body, timeout=10)
-        errors = resp.json().get("insertErrors") if resp.ok else None
-        if resp.status_code >= 400 or errors:
-            detail = json.dumps(errors) if errors else resp.text
-            log.error("BigQuery log failed %s: %s", resp.status_code, detail[:400])
-    except Exception as e:
-        log.error("BigQuery log failed: %s", e)
-
-
 # ---------------------------------------------------------------- web routes
+def static_version():
+    """Changes when a page file changes, so browsers fetch the new one after a deploy."""
+    digest = hashlib.sha256()
+    for path in sorted((HERE / "static").glob("*.*")):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
+
+
+VERSION = static_version()
+
+
+@app.context_processor
+def page_values():
+    first, _, rest = config.APP_NAME.partition(" ")
+    return {"app_name": config.APP_NAME, "name_first": first, "name_rest": rest, "v": VERSION}
+
+
 @app.get("/")
+@auth.login_required(page=True)
 def home():
-    return send_file(HERE / "index.html")
+    activity.event("chat_opened", g.user, auth.source_tag())
+    return render_template("chat.html", user=g.user, warn=config.WARN_SECONDS)
+
+
+# Public pages. Google asks for these three links before the login screen can be published.
+@app.get("/about")
+@app.get("/privacy")
+@app.get("/terms")
+def info_page():
+    contact = f"Write to {config.CONTACT_EMAIL}." if config.CONTACT_EMAIL else "Please ask your SSPL contact."
+    pages = {"/about": "about.html", "/privacy": "privacy.html", "/terms": "terms.html"}
+    return render_template(pages[request.path], contact=contact, domains=" or ".join(sorted(config.ALLOWED_DOMAINS)))
 
 
 @app.get("/logo")
@@ -324,34 +317,44 @@ def logo():
     return "", 404  # the page then shows an "SSPL" badge instead
 
 
-@app.get("/healthz")
-def healthz():
+@app.get("/health")  # not /healthz: Cloud Run reserves some paths that end in z
+def health():
     return "ok"
 
 
 @app.post("/chat")
+@auth.login_required()
 def chat():
-    data = request.get_json(silent=True) or {}
-    question = str(data.get("message", "")).strip()[:2000]
+    security.check_same_site(g.user)
+    data = request.get_json(silent=True)  # None unless the request says it is JSON
+    if not isinstance(data, dict):
+        abort(415)
+    if not security.limiter.allow("chat:" + g.user["sub"], config.CHATS_PER_MINUTE):
+        activity.event("rate_limited", g.user, "chat")
+        abort(429)
+    question = str(data.get("message") or "").strip()[:2000]
     if not question:
         return jsonify(reply="Please type a question.")
+    memory = unpack_memory(g.user, data.get("memory")) if data.get("memory") else {}
+    turn = memory.get("turn", 0) + 1
     started = time.time()
     info = {"usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0,
                       "total_tokens": 0, "gemini_calls": 0},
             "search_query": "", "sources": [], "summary": ""}
     error = ""
     try:
-        reply, outcome = answer(question, data, info)
+        reply, outcome = answer(question, memory, info)
     except Exception as e:  # show a friendly message, keep the detail in the logs
         log.error("Could not answer: %s", e)
         reply, outcome, error = ERROR_REPLY, "error", str(e)[:500]
     log.info("outcome=%s question_chars=%d", outcome, len(question))
 
-    now = datetime.datetime.now(datetime.timezone.utc)
-    save_row({
-        "request_id": str(uuid.uuid4()),
-        "created_at": now.isoformat(),
-        "created_at_ist": now.astimezone(IST).strftime("%Y-%m-%dT%H:%M:%S"),  # India time, for easy reading
+    request_id = str(uuid.uuid4())
+    created_at, created_at_ist = activity.now_pair()
+    activity.save_row({
+        "request_id": request_id,
+        "created_at": created_at,
+        "created_at_ist": created_at_ist,  # India time, for easy reading
         **who_is_asking(data),
         "question": mask(question),
         "search_query": mask(info["search_query"]),
@@ -361,12 +364,14 @@ def chat():
         **info["usage"],
         "model": MODEL,
         "corpus": CORPUS,
-        "turn": int(data.get("turn") or len(data.get("history") or []) // 2 + 1),
+        "turn": turn,
         "latency_ms": int((time.time() - started) * 1000),
         "error": error,
-    })
-    return jsonify(reply=reply, summary=info["summary"])
+    }, activity.BQ_TABLE, request_id)
+    # The question is masked here too, so a number typed by mistake never reaches Gemini on the next turn.
+    memory = {"summary": info["summary"], "question": mask(question), "answer": reply[:MAX_LAST_CHARS], "turn": turn}
+    return auth.with_time_left(jsonify(reply=reply, memory=pack_memory(g.user, memory)), g.user)
 
 
 if __name__ == "__main__":  # local run: python main.py
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "8080")))

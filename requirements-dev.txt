@@ -1,0 +1,4 @@
+pytest
+duckdb
+sqlglot
+playwright

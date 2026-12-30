@@ -1,0 +1,17 @@
+{% extends "_info.html" %}
+{% block text %}
+<h1>About {{ app_name }}</h1>
+<p>{{ app_name }} is an information assistant run by Sahakar Sarathi Private Limited (SSPL). Staff type a question in English or an Indian language and get a short answer from SSPL's own documents.</p>
+<h2>What it helps with</h2>
+<ul>
+  <li>SSPL and its services</li>
+  <li>Governance, regulations and compliance for cooperative banks</li>
+  <li>Risk management, technology, and information and cyber security</li>
+  <li>General ideas in AI and technology</li>
+</ul>
+<h2>What it does not do</h2>
+<p>It gives information only. It does not carry out transactions, open accounts or look up any customer.</p>
+<h2>Who can use it</h2>
+<p>People with a {{ domains }} Google account. The app uses Google only to confirm who you are. It asks Google for your email address and account ID, and nothing else. The <a href="/privacy">privacy policy</a> explains how these are used.</p>
+<p><a class="btn" href="/login">Log in</a></p>
+{% endblock %}

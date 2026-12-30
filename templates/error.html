@@ -1,0 +1,12 @@
+{% extends "_base.html" %}
+{% block body %}
+<div class="page signin">
+{% include "_brand.html" %}
+  <main class="card">
+    <img src="/logo" alt="Sahakar Sarathi">
+    <h2>{{ "Page not found" if code == 404 else "Something is not right" }}</h2>
+    <p>{{ text }}</p>
+    <a class="btn" href="/">Go to {{ app_name }}</a>
+  </main>
+</div>
+{% endblock %}

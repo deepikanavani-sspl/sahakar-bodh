@@ -1,0 +1,9 @@
+{# Shared frame of the three public pages: /about, /privacy and /terms #}
+{% extends "_base.html" %}
+{% block body %}
+<main class="info">
+  <header><img src="/logo" alt="Sahakar Sarathi"><strong>{{ app_name }}</strong></header>
+  {% block text %}{% endblock %}
+  <footer><a href="/about">About</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms of use</a><a href="/login">Log in</a></footer>
+</main>
+{% endblock %}
